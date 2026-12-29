@@ -1,0 +1,29 @@
+name: scratch
+on: create
+permissions: { contents: read }
+jobs:
+  t:
+    if: startsWith(github.ref_name, 'scratch-')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy: { fail-fast: false, matrix: { a: [red, sqlite3, postgresql, trilogy, lint, fuzz] } }
+    env: { J: "${{ matrix.a }}", BUNDLE_WITHOUT: "doc:cable:storage:ujs:mdl", PGHOST: 127.0.0.1, PGUSER: postgres, PGPASSWORD: pw, MYSQL_HOST: 127.0.0.1 }
+    steps:
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 3 }
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq libvips-dev libmysqlclient-dev libpq-dev libsqlite3-dev >/dev/null
+      - uses: ruby/setup-ruby@v1
+        with: { ruby-version: "3.4", bundler-cache: true }
+      - run: |
+          [ $J = postgresql ] && docker run -d --name dbx -e POSTGRES_PASSWORD=pw -p 5432:5432 postgres:18 && for i in $(seq 60); do docker exec dbx pg_isready -h 127.0.0.1 && break; sleep 1; done
+          [ $J = trilogy ] && sudo systemctl stop mysql; [ $J = trilogy ] && docker run -d --name dbx -e MYSQL_ALLOW_EMPTY_PASSWORD=1 -p 3306:3306 mysql:8.4 && for i in $(seq 90); do mysql -uroot -h127.0.0.1 -e "select 1" >/dev/null 2>&1 && break; sleep 1; done
+          git log --oneline -3; cd activerecord
+          T="test/cases/arel/nodes/not_test.rb test/cases/relation/merging_test.rb test/cases/relation/where_chain_test.rb test/cases/relations_test.rb"
+          case $J in
+          red) git show HEAD~2:activerecord/lib/arel/nodes/unary.rb > lib/arel/nodes/unary.rb; git status --short; bin/test $T ;;
+          lint) cd ..; bundle exec rubocop activerecord/lib/arel/nodes/unary.rb $(for f in $T; do echo activerecord/$f; done) && bundle exec ruby tools/rail_inspector/exe/railspect changelogs . ;;
+          fuzz) printf 'source "https://rubygems.org"\ngem "activerecord", path: ".."\ngem "activesupport", path: ".."\ngem "activemodel", path: ".."\ngem "sqlite3"\n' > ../fz/Gemfile; export BUNDLE_GEMFILE=$PWD/../fz/Gemfile; bundle install --quiet; for s in 11 12 13; do PLAIN=1 ADAPTER=sqlite3 SEED=$s bundle exec ruby ../fz/fuzz.rb; done ;;
+          sqlite3) bundle exec rake test:sqlite3 ;;
+          postgresql) bundle exec rake db:postgresql:build test:postgresql ;;
+          trilogy) bundle exec rake db:mysql:build test:trilogy ;;
+          esac
