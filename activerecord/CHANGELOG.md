@@ -1,3 +1,21 @@
+*   Fix `merge`, `rewhere`, and `unscope(where:)` not recognizing the column of a
+    `where.not` condition with a range such as `1..2`, or with an array that
+    contains `nil` or a range.
+
+    ```ruby
+    Post.where.not(id: 1..2).rewhere(id: 1)
+    # Before: WHERE NOT (id BETWEEN 1 AND 2) AND id = 1
+    # After:  WHERE id = 1
+
+    Post.where(id: 1).merge(Post.where.not(id: [1, nil]))
+    # Before: WHERE id = 1 AND NOT (id = 1 OR id IS NULL)
+    # After:  WHERE NOT (id = 1 OR id IS NULL)
+    ```
+
+    This is already how `where.not(id: 1)` and `where.not(id: [1, 2])` behave.
+
+    *Naman Singh*
+
 *   Fix loading a `has_many :through` when the scope of an association it goes
     through joins the table of its source, and has a condition on that table.
 
