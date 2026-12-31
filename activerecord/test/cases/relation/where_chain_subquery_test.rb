@@ -186,6 +186,41 @@ module ActiveRecord
       assert_match(/#{Regexp.escape(quoted(Comment, :post_id))} = #{Regexp.escape(quoted(Post, :id))}/, sql)
     end
 
+    def test_associated_with_a_block_on_a_self_referential_association
+      relation = Comment.where.associated(:children) { where(body: "Thank you again for the welcome") }
+
+      assert_equal [comments(:greetings)], relation.to_a
+      assert_empty Comment.where.associated(:children) { where(body: "Thank you for the welcome") }
+    end
+
+    def test_missing_with_a_block_on_a_self_referential_association
+      relation = Comment.where.missing(:children) { where(body: "Thank you again for the welcome") }
+
+      assert_equal (Comment.ids - [comments(:greetings).id]).sort, relation.ids.sort
+    end
+
+    def test_block_on_a_self_referential_association_joins_from_the_association
+      comments(:more_greetings).update_columns(post_id: posts(:thinking).id)
+
+      relation = Comment.where.associated(:children) { joins(:post).where(posts: { title: posts(:thinking).title }) }
+      assert_equal [comments(:greetings)], relation.to_a
+
+      relation = Comment.where.associated(:children) { joins(:post).where(posts: { title: posts(:welcome).title }) }
+      assert_empty relation
+    end
+
+    def test_block_on_a_self_referential_association_nests_the_subqueries
+      grandchild = Comment.create!(post: posts(:welcome), body: "grandchild", parent: comments(:more_greetings))
+
+      relation = Comment.where.associated(:children) do
+        where.associated(:children) { where(body: "grandchild") }
+      end
+      assert_equal [comments(:greetings)], relation.to_a
+
+      relation = with_subquery { Comment.where.associated(:children) { where.missing(:children) } }
+      assert_equal [grandchild.parent], relation.to_a
+    end
+
     def test_block_matches_with_the_subquery_without_the_config
       assert_not ActiveRecord.where_association_uses_subquery
 

@@ -227,26 +227,31 @@ module ActiveRecord
         end
 
         def association_subquery(reflection, &block)
-          # Unscoped so that a default scope joining another table doesn't put
-          # its own join first.
-          relation = @scope.model.unscoped.joins(reflection.name)
-
-          if block
-            scope = Relation.create(reflection.klass)
-            relation = relation.merge(scope.instance_exec(&block) || scope)
-            relation.drop_global_optimizer_hints!
-          end
-
-          arel = relation.arel
-          join_sources = arel.join_sources
-          join = join_sources.shift
+          # Without the default scope, so that one joining another table doesn't
+          # put its own join first. The table is an alias in a block on an
+          # association that is itself joined under one.
+          relation = Relation.create(@scope.model, table: @scope.table)
+          aliases = Hash.new(0)
+          join_dependency = relation.construct_join_dependency([reflection.name], Arel::Nodes::InnerJoin)
+          join, *join_sources = join_dependency.join_constraints([], relation.alias_tracker([], aliases), [])
 
           subquery = Arel::SelectManager.new(join.left)
           subquery.project(Arel::Nodes::SqlLiteral.new("1", retryable: true, preparable: true))
           subquery.join_sources.concat(join_sources)
           subquery.where(join.right.expr)
-          arel.constraints.each { |constraint| subquery.where(constraint) }
-          subquery.optimizer_hints(*relation.optimizer_hints_values)
+
+          if block
+            # An association to the model's own table is joined under an alias,
+            # which the conditions and joins of the block have to read.
+            scope = Relation.create(reflection.klass, table: join_dependency.table_for(reflection.name))
+            scope = scope.merge(scope.instance_exec(&block) || scope)
+            scope.drop_global_optimizer_hints!
+
+            arel = scope.arel(aliases)
+            subquery.join_sources.concat(arel.join_sources)
+            arel.constraints.each { |constraint| subquery.where(constraint) }
+            subquery.optimizer_hints(*scope.optimizer_hints_values)
+          end
 
           subquery
         end
