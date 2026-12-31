@@ -1309,6 +1309,30 @@ class CalculationsTest < ActiveRecord::TestCase
     assert_equal [book.id], relation.ids
   end
 
+  def test_ids_with_a_primary_key_that_pluck_refuses
+    weird_class = Class.new(ActiveRecord::Base) do
+      self.table_name = "weirds"
+      self.primary_key = "a$b"
+      has_many :children, anonymous_class: self, foreign_key: "from"
+    end
+    weird_class.create!("a$b" => "parent")
+    2.times { |i| weird_class.create!("a$b" => "child#{i}", "from" => "parent") }
+    weirds = weird_class.where("from" => nil)
+    parents = weirds.eager_load(:children)
+
+    assert_raises(ActiveRecord::UnknownAttributeReference) { weirds.pluck("a$b") }
+    assert_equal ["parent"], weirds.ids
+    assert_async_equal ["parent"], weirds.async_ids
+    assert_equal ["parent"], weirds.all.load.ids
+    assert_equal ["parent"], weird_class.from(weirds, :parents).ids
+    assert_equal ["parent"], parents.ids
+    assert_equal ["parent"], parents.where.not(children: { id: nil }).ids
+    assert_equal ["parent"], parents.order("children.id").ids
+
+    weird_class.primary_key = ["from", "a$b"]
+    assert_equal [["parent", "child0"], ["parent", "child1"]], weird_class.where("from" => "parent").ids.sort
+  end
+
   def test_ids_with_scope
     scoped_ids = [1, 2]
     assert_equal Company.where(id: scoped_ids).map(&:id).sort, Company.where(id: scoped_ids).ids.sort
@@ -1514,7 +1538,7 @@ class CalculationsTest < ActiveRecord::TestCase
     assert_equal Post.where(author_id: authors(:david).id).order(:id).ids, ids
     assert_equal ids.size, relation.count
     assert_equal ids, relation.ids
-    assert_equal ids, relation.reorder(nil).in_batches(of: 2).flat_map(&:ids)
+    assert_equal ids.each_slice(2).to_a, relation.reorder(nil).in_batches(of: 2).map { |batch| batch.ids.sort }
     assert_not relation.where(author_id: authors(:mary).id).exists?
     assert_equal ids.size, relation.reorder(nil).update_all(title: "Updated")
   end
