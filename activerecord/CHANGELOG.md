@@ -1,3 +1,23 @@
+*   Fix the counter cache of the source association when deleting several records
+    from a `has_many :through`, or a record that is in it more than once.
+
+    ```ruby
+    class Categorization < ActiveRecord::Base
+      belongs_to :author
+      belongs_to :category, counter_cache: true
+    end
+
+    author.categories << general << general
+    author.categories.delete(general)
+    ```
+
+    This deletes two categorizations, but `categorizations_count` was only
+    decremented by one. It was also decremented for a record that isn't in the
+    association, if another one was deleted in the same call. Each counter is now
+    decremented by the number of join records deleted for that record.
+
+    *Naman Singh*
+
 *   Fix `count` of a column with a `limit` or `offset` on relations with
     `eager_load` or `includes` of a singular association.
 
