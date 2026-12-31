@@ -854,6 +854,40 @@ class HasManyThroughAssociationsTest < ActiveRecord::TestCase
     end
   end
 
+  def test_updates_source_counter_cache_for_each_deleted_through_record
+    general, technology = categories(:general), categories(:technology)
+    counts = -> { [general, technology].map { |category| category.reload.categorizations_count } }
+
+    [
+      -> (author) { author.categories.delete(general) },
+      -> (author) { author.categories.delete(general, technology) },
+      -> (author) { author.categories.clear },
+      -> (author) { author.categories = [] },
+      -> (author) { author.categories = [technology] },
+    ].each do |remove|
+      author = Author.create!(name: "With duplicates")
+      author.categories << general << general << technology
+      [general, technology].each { |category| Category.reset_counters(category.id, :categorizations) }
+
+      remove.call(author)
+
+      assert_equal [general, technology].map { |category| Categorization.where(category: category).count }, counts.call
+    end
+  end
+
+  def test_does_not_update_source_counter_cache_of_record_not_in_association_when_deleting_several
+    general, technology = categories(:general), categories(:technology)
+    [general, technology].each { |category| Category.reset_counters(category.id, :categorizations) }
+    author = Author.create!(name: "With one category")
+    author.categories << general
+
+    assert_difference -> { general.reload.categorizations_count }, -1 do
+      assert_no_difference -> { technology.reload.categorizations_count } do
+        author.categories.delete(general, technology)
+      end
+    end
+  end
+
   def test_updates_source_counter_cache_on_delete_from_new_owner_with_id
     category = categories(:general)
     Category.reset_counters(category.id, :categorizations)
