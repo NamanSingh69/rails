@@ -709,7 +709,7 @@ module ActiveRecord
         replace(attribute.name, @id_attributes.fetch(attribute.name, attribute))
       end
 
-      def replace_lock_attribute(name, attribute)
+      def replace_exact_attribute(name, attribute)
         @early_keys |= [name]
         replace(name, attribute)
       end
