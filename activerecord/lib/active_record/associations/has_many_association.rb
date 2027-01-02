@@ -148,8 +148,24 @@ module ActiveRecord
 
         def delete_or_nullify_all_records(method)
           count = delete_count(method, scope)
+          clear_reference_in_memory(target, count) unless method == :delete_all
           update_counter(-count)
           count
+        end
+
+        # Otherwise the records would still have the key of the owner, and adding them
+        # again wouldn't be a change to save.
+        def clear_reference_in_memory(records, count)
+          route = reflection.association_route(origin_class: owner.class, destination_class: klass)
+          names = nullified_owner_attributes.keys.map { |name| klass.resolve_alias(name.to_s) }
+
+          records = records.uniq.select do |record|
+            record.persisted? && !record.frozen? &&
+              names.none? { |name| record.will_save_change_to_attribute?(name) } &&
+              !route.reference_needs_update?(owner, record)
+          end
+          # The scope of the association may have left some of them out.
+          records.each { |record| record.nullified_columns(names) } if records.size <= count
         end
 
         # Deletes the records according to the `:dependent` option.
@@ -161,7 +177,9 @@ module ActiveRecord
             query_constraints = reflection.klass.composite_query_constraints_list
             values = records.map { |r| query_constraints.map { |col| r.read_attr(col) } }
             scope = self.scope.where(query_constraints => values)
-            update_counter(-delete_count(method, scope))
+            count = delete_count(method, scope)
+            clear_reference_in_memory(records, count) unless method == :delete_all
+            update_counter(-count)
           end
         end
 
