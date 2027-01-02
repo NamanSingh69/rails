@@ -54,6 +54,28 @@ module ActiveRecord
       assert_equal [comment], Comment.joins(post: :author).where(authors: { id: "2-foo" })
     end
 
+    def test_type_casting_nested_joins_by_association_name
+      post = posts(:welcome)
+      comments(:more_greetings).update!(label: :child)
+      posts(:thinking).comments.first.children.create!(label: :default, body: "hi", post: posts(:thinking))
+
+      assert_equal [post], Post.joins(comments: :children).where(children: { label: "child" })
+      assert_equal [post], Post.left_joins(comments: :children).where("children.label": "child")
+      assert_equal [post], Post.eager_load(comments: :children).where(children: { label: "child" })
+      assert_equal [post], Post.includes(comments: :children).where(children: { label: "child" })
+      assert_equal [posts(:thinking)], Post.joins(comments: :children).where.not(children: { label: "child" })
+    end
+
+    def test_type_casting_nested_joins_of_two_associations_to_the_same_table
+      comment = comments(:more_greetings)
+      comment.update!(label: :child)
+      comment.children.create!(label: :default, body: "hi", post: comment.post)
+
+      posts = Post.joins(comments: [:parent, :children])
+      assert_equal [comment.post], posts.where(parent: { label: "default" }, children: { label: "default" })
+      assert_empty posts.where(parent: { label: "child" }, children: { label: "default" })
+    end
+
     def test_where_with_through_association
       assert_equal [authors(:david)], Author.joins(:comments).where(comments: comments(:greetings))
       assert_equal [authors(:bob)], Author.joins(:categories).where(categories: categories(:technology))

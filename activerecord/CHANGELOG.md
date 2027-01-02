@@ -1,3 +1,25 @@
+*   Cast conditions on a nested association that are given by its name.
+
+    Since Rails 6.1 `where` can refer to a joined table by the name of its
+    association, but below the first level the values were not cast by the
+    attributes of the associated model. An enum value was compared as a string:
+
+    ```ruby
+    class Author < ActiveRecord::Base
+      enum :status, [:active, :retired]
+    end
+
+    Comment.joins(post: :author).where(author: { status: "retired" })
+    # Before: WHERE author.status = 'retired'
+    #         (no records on SQLite, those of active authors on MySQL, an error on PostgreSQL)
+    # After:  WHERE author.status = 1
+    ```
+
+    Attribute aliases work there now too, and `pluck` and `group` return the
+    values of the model's attributes.
+
+    *Naman Singh*
+
 *   Fix the counter cache of the source association when deleting several records
     from a `has_many :through`, or a record that is in it more than once.
 

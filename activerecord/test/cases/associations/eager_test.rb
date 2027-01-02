@@ -1055,6 +1055,14 @@ class EagerAssociationTest < ActiveRecord::TestCase
     assert_equal [companies(:first_client)], firm.clients
   end
 
+  def test_attribute_alias_in_where_references_nested_association_name
+    contract = Contract.create!(firm: companies(:first_firm))
+    relation = Contract.includes(firm: :clients)
+
+    assert_equal [contract], relation.where("clients.new_name": "Summit")
+    assert_empty relation.where("clients.new_name": "37signals")
+  end
+
   def test_calculate_with_string_in_from_and_eager_loading
     assert_equal 10, Post.from("authors, posts").eager_load(:comments).where("posts.author_id = authors.id").count
   end

@@ -1898,6 +1898,15 @@ class CalculationsTest < ActiveRecord::TestCase
     assert_equal [[2, 2], [4, 4]], Reply.includes(:topic).order(:id).pluck(:id, :"topics.id")
   end
 
+  def test_calculations_type_cast_nested_joins_by_association_name
+    parent = Comment.create!(label: :default, body: "parent", post: posts(:welcome))
+    parent.children.create!(label: :child, body: "child", post: posts(:thinking))
+
+    relation = Post.joins(comments: :children).where(children: { body: "child" })
+    assert_equal ["child"], relation.pluck("children.label")
+    assert_equal({ "child" => 1 }, relation.group("children.label").count)
+  end
+
   def test_pluck_with_join_alias
     assert_equal [[2, 1], [4, 3]], Reply.includes(:topic).order(:id).pluck(:id, topic: [:id])
     assert_equal [[2, 1], [4, 3]], Reply.includes(:topic).order(:id).pluck(:id, topic: :id)

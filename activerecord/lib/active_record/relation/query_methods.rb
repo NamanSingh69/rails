@@ -2381,15 +2381,24 @@ module ActiveRecord
       end
 
       def lookup_table_klass_from_join_dependencies(table_name)
-        each_join_dependencies(build_join_dependencies(eager_loaded: false)) do |join|
-          return join.base_klass if table_name == join.table_name
-        end
-        return if eager_load_values.empty? && includes_values.empty?
+        klass = find_joined_klass(table_name, build_join_dependencies(eager_loaded: false))
+        return klass if klass || (eager_load_values.empty? && includes_values.empty?)
 
-        each_join_dependencies do |join|
+        find_joined_klass(table_name, build_join_dependencies)
+      end
+
+      def find_joined_klass(table_name, join_dependencies)
+        each_join_dependencies(join_dependencies) do |join|
           return join.base_klass if table_name == join.table_name
         end
-        nil
+
+        # A joined table is aliased to the name of its association if the query refers
+        # to that. Associations of different models can share the name, and which one
+        # gets the alias depends on how they are joined.
+        klasses = join_dependencies.flat_map(&:reflections).filter_map do |reflection|
+          reflection.klass if reflection.name.name == table_name
+        end.uniq
+        klasses.first if klasses.one?
       end
 
       def each_join_dependencies(join_dependencies = build_join_dependencies, &block)
