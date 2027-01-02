@@ -487,6 +487,25 @@ module ActiveRecord
       end
     end
 
+    # A rollback takes this back, as the associated records are counted again when they are
+    # saved again.
+    def increment_counter_cache!(name, by, touch: nil) # :nodoc:
+      name = resolve_alias(name.to_s)
+      value_was = _read_attribute(name)
+      increment!(name, by, touch: touch)
+      @_write_log.incremented_counter_cache(name, value_was, _read_attribute(name))
+    end
+
+    # The same if the row was updated already.
+    def increment_counter_cache(name, by) # :nodoc:
+      name = resolve_alias(name.to_s)
+      value_was = _read_attribute(name)
+      increment(name, by)
+      log_incremented_attribute(name) if @_write_log
+      clear_attribute_change(name)
+      @_write_log&.incremented_counter_cache(name, value_was, _read_attribute(name))
+    end
+
     def trigger_transactional_callbacks? # :nodoc:
       (@_new_record_before_last_commit || _trigger_update_callback) && persisted? ||
         _trigger_destroy_callback && destroyed?
@@ -638,7 +657,10 @@ module ActiveRecord
 
       # `replaced` has instance variables by symbol, and attributes by string. The `early_keys`
       # among them are put back before an `after_rollback` callback writes the record.
-      attr_reader :replaced, :early_keys, :frozen
+      #
+      # `counter_caches` has the values before and after the increments, by attribute name. A
+      # value that is not the one after them was assigned since then, and is kept.
+      attr_reader :replaced, :early_keys, :frozen, :counter_caches
       attr_accessor :enrolled, :rolledback_actions
 
       def initialize(record, transaction_state)
@@ -646,6 +668,7 @@ module ActiveRecord
         @transaction_state = transaction_state
         @frozen = record.frozen?
         @replaced = {}
+        @counter_caches = {}
         @early_keys = FLAGS.dup
         @id_attributes = record.class.primary_key_definition.columns.index_with { |name| attributes[name] }
       end
@@ -714,8 +737,24 @@ module ActiveRecord
         replace(name, attribute)
       end
 
+      def increment_counter_cache(name, value_was, value)
+        @counter_caches[name] = join_increments(@counter_caches[name], [value_was, value])
+      end
+
+      def value_without_counter_cache(name, value)
+        value_was, incremented_value = @counter_caches.fetch(name) { return value }
+        value == incremented_value ? value_was : value
+      end
+
+      def prepend_counter_cache(name, write)
+        if increments = write.counter_caches[name]
+          @counter_caches[name] = join_increments(increments, @counter_caches[name] || increments)
+        end
+      end
+
       def merge(write)
         @replaced = write.replaced.merge(@replaced)
+        @counter_caches.merge!(write.counter_caches) { |_, first, last| join_increments(first, last) }
         @early_keys |= write.early_keys
         @enrolled ||= write.enrolled
       end
@@ -724,15 +763,20 @@ module ActiveRecord
         copy = dup
         copy.record = record
         copy.replaced = @replaced.dup
+        copy.counter_caches = @counter_caches.dup
         copy
       end
 
       protected
-        attr_writer :record, :replaced
+        attr_writer :record, :replaced, :counter_caches
 
       private
         def attributes
           @record.instance_variable_get(:@attributes)
+        end
+
+        def join_increments(first, last)
+          first && first.last == last.first ? [first.first, last.last] : last
         end
 
         def replace(key, value)
@@ -781,12 +825,19 @@ module ActiveRecord
       write_to_undo&.replace_attributes(names)
     end
 
+    def incremented_counter_cache(name, value_was, value)
+      write_to_undo&.increment_counter_cache(name, value_was, value)
+    end
+
     # If an `after_rollback` callback didn't update the row, the change is still unsaved.
     def updated_columns(attributes_were, updated)
       if !updated && write = rolledback_write
         attributes_were.each { |attribute| undo_attribute(attributes, attribute, write.exact?(attribute.name)) }
       elsif write = write_to_undo
-        attributes_were.each { |attribute| write.replace_attribute(attribute) }
+        attributes_were.each do |attribute|
+          write.replace_attribute(attribute)
+          write.counter_caches.delete(attribute.name)
+        end
       end
     end
 
@@ -802,6 +853,11 @@ module ActiveRecord
           reloaded.key?(name) && changed_in_row?(attributes[name], reloaded[name])
         end
         write.replace_attributes(changed)
+        changed.each do |name|
+          if @record.class.counter_cache_column?(name)
+            write.increment_counter_cache(name, attributes[name].value, reloaded[name].value)
+          end
+        end
       end
     end
 
@@ -929,19 +985,21 @@ module ActiveRecord
 
           if later_write = writes.find { |later| later.replaced.key?(key) }
             later_write.replaced[key] = value
+            later_write.prepend_counter_cache(key, write)
           elsif key.is_a?(Symbol)
             @record.instance_variable_set(key, value)
           else
             # A destroyed record is frozen, and gets the attributes from before that back.
             attribute_sets = writes.filter_map { |later| later.replaced[:@attributes] }
             attribute_sets << attributes
-            attribute_sets.reject(&:frozen?).each { |set| undo_attribute(set, value, write.exact?(key)) }
+            attribute_sets.reject(&:frozen?).each { |set| undo_attribute(set, value, write.exact?(key), write) }
           end
         end
       end
 
-      def undo_attribute(attribute_set, attribute, exact)
+      def undo_attribute(attribute_set, attribute, exact, write = nil)
         value = attribute_set.fetch_value(attribute.name)
+        value = write.value_without_counter_cache(attribute.name, value) if write
         attribute = attribute.with_value_from_user(value) unless exact || attribute.value == value
         attribute_set[attribute.name] = attribute
       end
