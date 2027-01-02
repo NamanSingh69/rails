@@ -126,7 +126,7 @@ module ActiveRecord
           if reflection.has_cached_counter?
             return if difference.zero? && owner.new_record?
 
-            owner.increment!(reflection.counter_cache_column, difference)
+            owner.increment_counter_cache!(reflection.counter_cache_column, difference)
           end
         end
 

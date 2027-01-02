@@ -169,7 +169,7 @@ module ActiveRecord
         def update_counters(by)
           if require_counter_update? && foreign_key_present?
             if target && !stale_target?
-              target.increment!(reflection.counter_cache_column, by, touch: reflection.options[:touch])
+              target.increment_counter_cache!(reflection.counter_cache_column, by, touch: reflection.options[:touch])
             else
               route = association_route
               update_counters_via_scope(klass, route._origin_key._value_of(owner), by, route)
