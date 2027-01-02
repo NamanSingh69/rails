@@ -1920,6 +1920,92 @@ class HasManyAssociationsTest < ActiveRecord::TestCase
     assert_equal 0, companies(:first_firm).clients_of_firm.reload.size
   end
 
+  def test_adding_records_again_after_removing_them
+    removals = {
+      "clear" => ->(parts) { parts.clear },
+      "delete" => ->(parts) { parts.delete(*parts.to_a) },
+      "replace" => ->(parts) { parts.replace([]) },
+      "delete_all" => ->(parts) { parts.delete_all(:nullify) },
+    }
+
+    removals.each do |name, remove|
+      ship = Ship.create!(name: "Nights Dirty Lightning")
+      ship.parts.create!(name: "Mast")
+      ship.parts.create!(name: "Deck")
+      parts = ship.parts.to_a
+
+      remove.call(ship.parts)
+      assert_equal [nil, nil], parts.map(&:ship_id), name
+      assert_not parts.any?(&:changed?), name
+
+      ship.parts << parts
+      assert_equal parts.sort_by(&:id), Ship.find(ship.id).parts.sort_by(&:id), name
+    end
+  end
+
+  def test_assigning_the_owner_again_after_deleting_the_record_from_the_collection
+    ship = Ship.create!(name: "Nights Dirty Lightning")
+    part = ship.parts.create!(name: "Mast")
+
+    ship.parts.delete(part)
+    assert_nil part.ship
+
+    part.update!(ship: ship)
+    assert_equal ship.id, ShipPart.find(part.id).ship_id
+  end
+
+  def test_adding_a_polymorphic_record_again_after_deleting_it
+    person = PersonWithPolymorphicDependentNullifyComments.create!(first_name: "Michael")
+    comment = comments(:greetings)
+    person.comments << comment
+
+    person.comments.delete(comment)
+    assert_nil comment.author_id
+    assert_nil comment.author_type
+
+    person.comments << comment
+    assert_equal [comment], PersonWithPolymorphicDependentNullifyComments.find(person.id).comments
+  end
+
+  def test_adding_a_record_with_a_composite_foreign_key_again_after_deleting_it
+    order = Cpk::Order.create!(id: [1, 2])
+    book = Cpk::Book.create!(id: [1, 3], title: "Cpk", order: order)
+
+    order.books.delete(book)
+    assert_equal [nil, nil], [book.shop_id, book.order_id]
+
+    order.books << book
+    assert_equal [book], Cpk::Order.find(order.id).books
+  end
+
+  def test_deleting_a_record_keeps_an_unsaved_change_of_its_foreign_key
+    ship = Ship.create!(name: "Nights Dirty Lightning")
+    other = Ship.create!(name: "Black Pearl")
+    part = ship.parts.create!(name: "Mast")
+    part.ship_id = other.id
+
+    ship.parts.delete(part)
+    part.save!
+    assert_equal other.id, ShipPart.find(part.id).ship_id
+  end
+
+  def test_deleting_a_record_keeps_its_foreign_key_if_the_transaction_is_rolled_back
+    ship = Ship.create!(name: "Nights Dirty Lightning")
+    part = ship.parts.create!(name: "Mast")
+
+    Ship.transaction do
+      ship.parts.delete(part)
+      assert_nil part.ship_id
+      raise ActiveRecord::Rollback
+    end
+
+    assert_equal ship.id, part.ship_id
+    assert_not_predicate part, :changed?
+
+    part.update!(ship_id: nil)
+    assert_nil ShipPart.find(part.id).ship_id
+  end
+
   def test_delete_all
     force_signal37_to_load_all_clients_of_firm
 

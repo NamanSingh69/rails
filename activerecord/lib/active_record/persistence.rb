@@ -693,6 +693,17 @@ module ActiveRecord
       end
     end
 
+    # Sets the columns to `nil` after a query that did so in the row.
+    def nullified_columns(names) # :nodoc:
+      names = names.select { |name| _has_attribute?(name) }
+      write = _log_write
+      names.each do |name|
+        write.replace_exact_attribute(name, @attributes[name])
+        @attributes.write_cast_value(name, nil)
+        clear_attribute_change(name)
+      end
+    end
+
     # Initializes `attribute` to zero if `nil` and adds the value passed as `by` (default is 1).
     # The increment is performed directly on the underlying attribute, no setter is invoked.
     # Only makes sense for number-based attributes. Returns `self`.
