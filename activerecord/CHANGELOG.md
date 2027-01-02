@@ -1,3 +1,26 @@
+*   Fix the counter cache being too high when records are saved again after a
+    rollback.
+
+    ```ruby
+    post = Post.new
+    post.comments.build
+
+    Post.transaction do
+      post.save!
+      raise ActiveRecord::Rollback
+    end
+
+    post.save!
+    post.reload.comments_count
+    # Before: 2
+    # After:  1
+    ```
+
+    The same happened to a saved post that was updated in the transaction, when
+    a comment was created or deleted again after the rollback.
+
+    *Naman Singh*
+
 *   Fix the counter cache of the source association when deleting several records
     from a `has_many :through`, or a record that is in it more than once.
 
