@@ -126,15 +126,13 @@ module ActiveRecord
           if reflection.has_cached_counter?
             return if difference.zero? && owner.new_record?
 
-            owner.increment!(reflection.counter_cache_column, difference)
+            owner.increment_counter_cache!(reflection.counter_cache_column, difference)
           end
         end
 
         def update_counter_in_memory(difference, reflection = reflection())
           if reflection.counter_must_be_updated_by_has_many?
-            counter = reflection.counter_cache_column
-            owner.increment(counter, difference)
-            owner.send(:"clear_#{counter}_change")
+            owner.increment_counter_cache(reflection.counter_cache_column, difference)
           end
         end
 
