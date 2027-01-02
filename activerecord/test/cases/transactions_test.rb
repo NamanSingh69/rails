@@ -480,6 +480,193 @@ class TransactionTest < ActiveRecord::TestCase
     assert_difference(-> { Topic.find(topic.id).replies_count }, -1) { reply.destroy }
   end
 
+  def test_counter_cache_of_new_record_is_right_when_saved_again_after_rollbacks
+    topic = Topic.new(title: "A title")
+    topic.replies.build(title: "A reply", content: "Some content")
+
+    2.times do
+      Topic.transaction do
+        topic.save!
+        raise ActiveRecord::Rollback
+      end
+      assert_equal 0, topic.replies_count
+    end
+    topic.save!
+
+    assert_equal 1, topic.replies_count
+    assert_equal 1, topic.reload.replies_count
+  end
+
+  def test_counter_cache_of_new_record_keeps_assigned_value_after_rollback
+    topic = Topic.new(title: "A title", replies_count: 5)
+    topic.replies.build(title: "A reply", content: "Some content")
+
+    Topic.transaction do
+      topic.save!
+      raise ActiveRecord::Rollback
+    end
+    assert_equal 5, topic.replies_count
+    topic.save!
+
+    assert_equal 6, topic.reload.replies_count
+  end
+
+  def test_counter_cache_of_saved_record_is_right_when_incremented_again_after_rollbacks
+    topic = Topic.create!(title: "A title")
+
+    2.times do
+      Topic.transaction do
+        topic.update!(title: "Other title")
+        2.times { Reply.create!(title: "A reply", content: "Some content", topic: topic) }
+        raise ActiveRecord::Rollback
+      end
+      assert_equal 0, topic.replies_count
+    end
+    Reply.create!(title: "A reply", content: "Some content", topic: topic)
+
+    assert_equal 1, topic.replies_count
+    assert_equal 1, topic.reload.replies_count
+  end
+
+  def test_counter_cache_is_right_when_incremented_again_after_savepoint_rollbacks
+    topic = Topic.create!(title: "A title")
+
+    Topic.transaction do
+      topic.update!(title: "Other title")
+      Reply.create!(title: "A reply", content: "Some content", topic: topic)
+
+      Topic.transaction(requires_new: true) do
+        Topic.transaction(requires_new: true) do
+          topic.update!(title: "Inner title")
+          Reply.create!(title: "A reply", content: "Some content", topic: topic)
+        end
+        Reply.create!(title: "A reply", content: "Some content", topic: topic)
+        raise ActiveRecord::Rollback
+      end
+      assert_equal 1, topic.replies_count
+
+      Reply.create!(title: "A reply", content: "Some content", topic: topic)
+    end
+
+    assert_equal 2, topic.replies_count
+    assert_equal 2, topic.reload.replies_count
+  end
+
+  def test_counter_cache_is_right_when_decremented_again_after_rollback
+    [
+      ->(topic) { topic.replies.delete_all },
+      ->(topic) { topic.replies.reload.each(&:destroy!) },
+    ].each do |remove|
+      topic = Topic.create!(title: "A title")
+      2.times { Reply.create!(title: "A reply", content: "Some content", topic: topic) }
+
+      Topic.transaction do
+        topic.update!(title: "Other title")
+        remove.call(topic)
+        raise ActiveRecord::Rollback
+      end
+      assert_equal 2, topic.replies_count
+      topic.replies.reset
+      remove.call(topic)
+
+      assert_equal 0, topic.replies_count
+      assert_equal 0, topic.reload.replies_count
+    end
+  end
+
+  def test_counter_cache_without_inverse_is_right_when_saved_again_after_rollback
+    klass = Class.new(Topic) do
+      def self.name; "Topic"; end
+      has_many :scoped_replies, -> { order(:id) }, class_name: "Reply", foreign_key: "parent_id", counter_cache: :replies_count
+    end
+    topic = klass.new(title: "A title")
+
+    klass.transaction do
+      topic.save!
+      topic.scoped_replies.create!(title: "A reply", content: "Some content")
+      raise ActiveRecord::Rollback
+    end
+    assert_equal 0, topic.replies_count
+    topic.save!
+
+    assert_equal 1, Reply.where(parent_id: topic.id).count
+    assert_equal 1, Topic.find(topic.id).replies_count
+  end
+
+  def test_counter_cache_is_right_after_reload_and_rollback
+    topic = Topic.create!(title: "A title")
+
+    Topic.transaction do
+      topic.update!(title: "Other title")
+      Reply.create!(title: "A reply", content: "Some content", parent_id: topic.id)
+      assert_equal 1, topic.reload.replies_count
+      raise ActiveRecord::Rollback
+    end
+    assert_equal 0, topic.replies_count
+    Reply.create!(title: "A reply", content: "Some content", topic: topic)
+
+    assert_equal 1, topic.reload.replies_count
+  end
+
+  def test_rollback_keeps_counter_cache_from_update_columns_after_increment
+    [2, 3].each do |count|
+      topic = Topic.create!(title: "A title")
+
+      Topic.transaction do
+        topic.update!(title: "Other title")
+        3.times { Reply.create!(title: "A reply", content: "Some content", topic: topic) }
+        topic.update_columns(replies_count: count)
+        raise ActiveRecord::Rollback
+      end
+
+      assert_equal count, topic.replies_count
+    end
+  end
+
+  def test_rollback_keeps_counter_cache_from_update_columns_in_savepoint
+    topic = Topic.create!(title: "A title")
+
+    Topic.transaction do
+      topic.update!(title: "Other title")
+      Reply.create!(title: "A reply", content: "Some content", topic: topic)
+      Topic.transaction(requires_new: true) do
+        topic.update!(title: "Inner title")
+        topic.update_columns(replies_count: 1)
+      end
+      raise ActiveRecord::Rollback
+    end
+
+    assert_equal 1, topic.replies_count
+  end
+
+  def test_rollback_after_reload_does_not_restore_discarded_counter_cache
+    topic = Topic.new(title: "A title")
+
+    Topic.transaction do
+      topic.save!
+      topic.replies_count = 10
+      topic.update!(title: "Other title")
+      topic.reload
+      raise ActiveRecord::Rollback
+    end
+    topic.save!
+
+    assert_equal 0, Topic.find(topic.id).replies_count
+  end
+
+  def test_rollback_keeps_counter_cache_assigned_after_increment
+    topic = Topic.create!(title: "A title")
+
+    Topic.transaction do
+      topic.update!(title: "Other title")
+      Reply.create!(title: "A reply", content: "Some content", topic: topic)
+      topic.replies_count = 10
+      raise ActiveRecord::Rollback
+    end
+
+    assert_equal [0, 10], topic.replies_count_change_to_be_saved
+  end
+
   def test_savepoint_rollback_keeps_record_deleted_again_in_callback
     klass = Class.new(Topic) do
       def self.name; "Topic"; end
